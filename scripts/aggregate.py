@@ -1,19 +1,22 @@
 """
-RiskScope — automatisierte Duerre-Index-Aktualisierung (vereinfachte Version)
-================================================================================
+RiskScope - automatisierte Duerre-Index-Aktualisierung (vereinfachte Version)
+=============================================================================
 
 Nutzt nur die Kreis-MITTELPUNKTE (data/kreise_zentren.json, ~30 KB) statt der
 vollen Grenzlinien (11+ MB) -- deutlich leichter hochzuladen und zu pflegen,
 gleiche Idee wie beim Hochwasser-Layer der Website (Punktabfrage statt
 Flaechenverschneidung).
 
-Ablauf:
-  1. Aktuelle SM_Lall_daily_n14.nc vom UFZ-Duerremonitor herunterladen
-  2. Fuer jeden Kreis-Mittelpunkt den naechstgelegenen Rasterwert auslesen
-  3. Ergebnis als data/kreis_werte.json schreiben
+Quelle: UFZ-Duerremonitor Version 2 (seit Juni 2025; Version 1 wird vom UFZ
+nicht mehr aktualisiert, letzte Aenderung 10.09.2026). SMI Gesamtboden,
+14-Tage-Mittel, Gitter lat/lon (WGS84).
 
-Installation:
-    pip install requests rioxarray xarray netCDF4 --break-system-packages
+Ablauf:
+  1. Aktuelle SM_Lall_runmean14_v2_daily_n14.nc vom UFZ-Duerremonitor laden
+  2. Kreis-Mittelpunkte (EPSG:31468) nach WGS84 umrechnen
+  3. Fuer jeden Kreis-Mittelpunkt den naechstgelegenen Rasterwert auslesen
+     (bei NaN: Mittel der gueltigen Zellen im 5x5-Fenster)
+  4. Ergebnis als data/kreis_werte.json schreiben
 """
 
 import json
@@ -22,10 +25,10 @@ from pathlib import Path
 
 import numpy as np
 import requests
-import rioxarray  # noqa: F401
 import xarray as xr
+from pyproj import Transformer
 
-UFZ_URL = "https://files.ufz.de/~drought/SM_Lall_daily_n14.nc"
+UFZ_URL = "https://files.ufz.de/~drought/SM_Lall_runmean14_v2_daily_n14.nc"
 ZENTREN_PATH = Path(__file__).parent.parent / "data" / "kreise_zentren.json"
 OUT_PATH = Path(__file__).parent.parent / "data" / "kreis_werte.json"
 TMP_NC = Path("/tmp/smi_latest.nc")
@@ -34,12 +37,23 @@ TMP_NC = Path("/tmp/smi_latest.nc")
 def download_ufz_data():
     """Laedt die UFZ-Datei und gibt deren HTTP-Last-Modified zurueck (Zeitpunkt der letzten Aenderung DER QUELLE)."""
     print(f"Lade UFZ-Daten von {UFZ_URL} ...")
-    resp = requests.get(UFZ_URL, timeout=120)
+    resp = requests.get(UFZ_URL, timeout=180)
     resp.raise_for_status()
     TMP_NC.write_bytes(resp.content)
     last_modified = resp.headers.get("Last-Modified")
     print(f"Heruntergeladen: {len(resp.content) / 1024:.0f} KB | Last-Modified der Quelle: {last_modified}")
     return last_modified
+
+
+def point_value(da, lat, lon):
+    """Naechstgelegener Rasterwert; bei NaN (Rand/Kueste) Mittel der gueltigen Zellen im 5x5-Fenster."""
+    v = float(da.sel(lat=lat, lon=lon, method="nearest").values)
+    if not np.isnan(v):
+        return v
+    ilat = int(np.argmin(np.abs(da["lat"].values - lat)))
+    ilon = int(np.argmin(np.abs(da["lon"].values - lon)))
+    win = da.values[max(ilat - 2, 0):ilat + 3, max(ilon - 2, 0):ilon + 3]
+    return float(np.nanmean(win)) if np.isfinite(win).any() else float("nan")
 
 
 def compute(quelle_last_modified):
@@ -50,14 +64,13 @@ def compute(quelle_last_modified):
     latest_date = str(ds["time"].isel(time=-1).values)[:10]
     print("Stichtag der Daten:", latest_date)
 
-    latest = latest.rename({"easting": "x", "northing": "y"})
-    latest = latest.rio.write_crs("EPSG:31468", inplace=False)
+    transformer = Transformer.from_crs("EPSG:31468", "EPSG:4326", always_xy=True)
 
     values = {}
     for rs, info in zentren.items():
         try:
-            point = latest.sel(x=info["x"], y=info["y"], method="nearest")
-            smi = float(point.values)
+            lon, lat = transformer.transform(info["x"], info["y"])
+            smi = point_value(latest, lat, lon)
         except Exception:
             continue
         if np.isnan(smi):
