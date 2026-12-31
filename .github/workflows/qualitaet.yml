@@ -1,0 +1,26 @@
+name: Qualitaetssicherung und Kreisdaten
+on:
+  schedule:
+    - cron: "30 7 * * *"   # taegliche Pruefung
+    - cron: "0 5 2 * *"    # monatlicher Neuaufbau der Kreisdaten
+  workflow_dispatch: {}
+permissions:
+  contents: write
+jobs:
+  daten:
+    if: github.event.schedule == '0 5 2 * *' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y poppler-utils
+      - run: python3 scripts/build_kreisdaten.py
+      - run: |
+          git config user.name "riskscope-bot"
+          git config user.email "actions@github.com"
+          git add data/kreisdaten.json
+          git diff --staged --quiet || (git commit -m "Kreisdaten aktualisiert" && git push)
+  pruefen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/qa.py
