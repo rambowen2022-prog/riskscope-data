@@ -78,7 +78,12 @@ for rs, v in kreise.items():
     r = duh[rs]
     check(0 <= r[4] <= 9 and 0 <= r[2] <= 100, f"Wertebereich {rs}")
     d[rs] = {"n": v["name"], "a": r[2], "adr": r[3], "g": r[4], "k": klasse(r[4]), "u": r[5], "sr": cnt[rs], "se": alle[rs]}
-neu = {"quellen": {"duh": "DUH Hochwasser-Check 2026 (Juli 2026)", "dwd": f"DWD {ver}, W3, 2001-{max(jahre)}", "gdv": "GDV Datenservice Naturgefahrenreport 2026, Wert 2025 vorläufig"},
+# GDV Kreisquoten: XLSX der GDV-Kreiskarte (nur im Browser ladbar), als CSV im Repo abgelegt
+with open(ROOT / "data/gdv_kreise_2024.csv", encoding="utf-8") as f:
+    vq = {z["kreisschluessel"]: int(z["quote_2024_prozent"]) for z in csv.DictReader(f, delimiter=";")}
+check(all(rs in vq and 0 < vq[rs] <= 100 for rs in d), "GDV-Kreisquoten unvollstaendig")
+for rs in d: d[rs]["vq"] = vq[rs]
+neu = {"gdv_kreis_jahr": "2024", "quellen": {"duh": "DUH Hochwasser-Check 2026 (Juli 2026)", "dwd": f"DWD {ver}, W3, 2001-{max(jahre)}", "gdv": "GDV Datenservice Naturgefahrenreport 2026, Wert 2025 vorläufig"},
        "dwd_bis": max(jahre), "kreise": d, "gdv2025": gdv}
 alt = json.loads(out.read_text(encoding="utf-8")) if out.exists() else {}
 if {k: alt.get(k) for k in neu} != neu:
